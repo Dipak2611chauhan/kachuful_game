@@ -20,13 +20,18 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  late final Timer _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-    if (mounted) setState(() {});
-  });
+  late final Timer _clock;
+  bool _chestWaiting = false;
 
   @override
   void initState() {
     super.initState();
+    // Keeps the chest countdown running; no rebuilds once the chest is ready.
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      final waiting = AppState.I.chestLeft > 0;
+      if (mounted && (waiting || _chestWaiting)) setState(() {});
+      _chestWaiting = waiting;
+    });
     // First visit of the day: show the daily bonus.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final a = AppState.I;
@@ -161,7 +166,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final a = AppState.I;
     return Row(
       children: [
-        PressScale(
+        // The name gives way first, so the coins, bell and settings always stay on screen.
+        Expanded(child: Align(alignment: Alignment.centerLeft, child: PressScale(
           onTap: () => _open('profile'),
           label: t('profile'),
           child: Row(
@@ -169,21 +175,33 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               LevelAvatar(name: a.meName, color: Color(a.p.color), level: a.level, size: KT.sz(40)),
               const SizedBox(width: 8),
-              ConstrainedBox(
+              Flexible(child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: KT.sz(110)),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(a.meName, maxLines: 1, overflow: TextOverflow.ellipsis, style: body(15, weight: FontWeight.w700)),
-                    Text(t('level', {'n': a.level}), style: body(11.5, color: KC.gold, weight: FontWeight.w600)),
+                    FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text(t('level', {'n': a.level}), style: body(11.5, color: KC.gold, weight: FontWeight.w600)),
+                      if (a.p.winStreak >= 2) ...[
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: t('winStreak', {'n': a.p.winStreak}),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            AppIcon('fire', size: 13, color: KC.warning),
+                            Text('${a.p.winStreak}', style: numStyle(11.5, color: KC.warning)),
+                          ]),
+                        ),
+                      ],
+                    ])),
                   ],
                 ),
-              ),
+              )),
             ],
           ),
-        ),
-        const Spacer(),
+        ))),
+        const SizedBox(width: 6),
         CoinPill(coins: a.p.coins, onTap: () => _open('shop')),
         const SizedBox(width: 6),
         FrameIconButton(icon: 'bell', onTap: () => _open('inbox'), badge: a.unreadInbox, label: t('notifications')),

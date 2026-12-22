@@ -74,6 +74,7 @@ class KI {
     'chip': IconData(0xe594, fontFamily: 'PhosphorFill'), // pokerChip
     'wheel': IconData(0xeb9c, fontFamily: 'PhosphorFill'), // pinwheel
     'seal': IconData(0xe606, fontFamily: 'PhosphorFill'), // sealCheck
+    'trash': IconData(0xe4a6, fontFamily: 'PhosphorFill'), // trash
   };
 
   static IconData of(String name) => map[name] ?? IconData(0xe6a2, fontFamily: 'PhosphorFill'); // sparkle

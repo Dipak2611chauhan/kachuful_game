@@ -23,6 +23,7 @@ class KachufulApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Kachuful',
+      navigatorKey: appNavigator,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       builder: (context, child) => RootFrame(child: child ?? const SizedBox.shrink()),

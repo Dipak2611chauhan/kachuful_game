@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../cosmetics/cosmetics.dart';
@@ -27,11 +29,13 @@ class PressScale extends StatefulWidget {
 }
 
 class _PressScaleState extends State<PressScale> {
-  bool _down = false;
+  bool _down = false, _hover = false;
 
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
+    // Pressed: shrink. Hovered with a mouse: lift slightly (not under reduced motion).
+    final scale = _down ? widget.scale : (_hover && !KMotion.reduce ? 1.025 : 1.0);
     final w = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: enabled ? (_) => setState(() => _down = true) : null,
@@ -44,8 +48,8 @@ class _PressScaleState extends State<PressScale> {
             }
           : null,
       child: AnimatedScale(
-        scale: _down ? widget.scale : 1,
-        duration: KMotion.d(110),
+        scale: scale,
+        duration: KMotion.d(_down ? 90 : 160),
         curve: KMotion.curve,
         child: widget.child,
       ),
@@ -57,9 +61,12 @@ class _PressScaleState extends State<PressScale> {
       onTap: enabled ? widget.onTap : null,
       excludeSemantics: widget.label != null,
       child: MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-      child: w,
-    ));
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        onEnter: enabled ? (_) => setState(() => _hover = true) : null,
+        onExit: enabled ? (_) => setState(() => _hover = false) : null,
+        child: w,
+      ),
+    );
   }
 }
 
@@ -360,12 +367,16 @@ class PlayerAvatar extends StatelessWidget {
     this.size = 44,
     this.active = false,
     this.dealer = false,
+    this.online,
   });
   final String name;
   final Color color;
   final double size;
   final bool active;
   final bool dealer;
+
+  /// Shows a green (online) or grey (offline) presence dot when set.
+  final bool? online;
 
   @override
   Widget build(BuildContext context) {
@@ -406,6 +417,23 @@ class PlayerAvatar extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           circle,
+          if (online != null)
+            Positioned(
+              right: 0,
+              bottom: 0,
+              child: Semantics(
+                label: online! ? t('onlineNow') : t('offline'),
+                child: Container(
+                  width: max(10, size * .28),
+                  height: max(10, size * .28),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: online! ? KC.success : KC.dim,
+                    border: Border.all(color: KC.surface, width: 2),
+                  ),
+                ),
+              ),
+            ),
           if (dealer)
             Positioned(
               right: -size * .1,
@@ -596,43 +624,91 @@ class _BobState extends State<Bob> with SingleTickerProviderStateMixin {
 }
 
 /// Coin balance with a + button. Counts up smoothly when it changes.
-class CoinPill extends StatelessWidget {
+/// Coin balance pill. The one on screen is the target the coin-burst flies to, and it gives
+/// a small bump whenever the balance goes up.
+class CoinPill extends StatefulWidget {
   const CoinPill({super.key, required this.coins, required this.onTap});
   final int coins;
   final VoidCallback onTap;
 
+  /// Centre of the most recently shown pill, in global coordinates (null if none is shown).
+  static Offset? get targetCentre {
+    final st = _last;
+    final box = st?.context.findRenderObject() as RenderBox?;
+    if (st == null || !st.mounted || box == null || !box.hasSize || !box.attached) return null;
+    return box.localToGlobal(Offset(KT.sz(18), box.size.height / 2));
+  }
+
+  static _CoinPillState? _last;
+
+  @override
+  State<CoinPill> createState() => _CoinPillState();
+}
+
+class _CoinPillState extends State<CoinPill> with SingleTickerProviderStateMixin {
+  late final AnimationController _bump = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+
+  @override
+  void initState() {
+    super.initState();
+    CoinPill._last = this;
+  }
+
+  @override
+  void didUpdateWidget(CoinPill old) {
+    super.didUpdateWidget(old);
+    CoinPill._last = this;
+    if (widget.coins > old.coins && !KMotion.reduce) {
+      // Wait for the flying coins to arrive.
+      Future.delayed(const Duration(milliseconds: 650), () {
+        if (mounted) _bump.forward(from: 0);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    if (CoinPill._last == this) CoinPill._last = null;
+    _bump.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return PressScale(
-      onTap: onTap,
-      label: 'Coins ${fmt(coins)}',
-      child: Container(
-        height: KT.sz(38),
-        padding: const EdgeInsets.only(left: 4, right: 4),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(KR.pill),
-          color: const Color(0xB30C0711),
-          border: Border.all(color: KC.strokeStrong),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CoinIcon(size: KT.sz(28)),
-            const SizedBox(width: 6),
-            TweenAnimationBuilder<double>(
-              tween: Tween(end: coins.toDouble()),
-              duration: KMotion.d(700),
-              curve: Curves.easeOutCubic,
-              builder: (_, v, __) => Text(fmt(v), style: numStyle(15, color: KC.gold2)),
-            ),
-            const SizedBox(width: 6),
-            Container(
-              width: KT.sz(26),
-              height: KT.sz(26),
-              decoration: const BoxDecoration(shape: BoxShape.circle, gradient: KC.greenGradient),
-              child: Icon(KI.of('plus'), size: KT.sz(15), color: Colors.white),
-            ),
-          ],
+      onTap: widget.onTap,
+      label: 'Coins ${fmt(widget.coins)}',
+      child: AnimatedBuilder(
+        animation: _bump,
+        builder: (_, child) => Transform.scale(scale: 1 + .12 * sin(_bump.value * pi), child: child),
+        child: Container(
+          height: KT.sz(38),
+          padding: const EdgeInsets.only(left: 4, right: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(KR.pill),
+            color: const Color(0xB30C0711),
+            border: Border.all(color: KC.strokeStrong),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CoinIcon(size: KT.sz(28)),
+              const SizedBox(width: 6),
+              TweenAnimationBuilder<double>(
+                tween: Tween(end: widget.coins.toDouble()),
+                duration: KMotion.d(900),
+                curve: Curves.easeOutCubic,
+                builder: (_, v, _) => Text(fmt(v), style: numStyle(15, color: KC.gold2)),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                width: KT.sz(26),
+                height: KT.sz(26),
+                decoration: const BoxDecoration(shape: BoxShape.circle, gradient: KC.greenGradient),
+                child: Icon(KI.of('plus'), size: KT.sz(15), color: Colors.white),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -852,6 +928,94 @@ class MenuBackground extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(gradient: KC.pageGradient(th.accent)),
       child: child,
+    );
+  }
+}
+
+
+/// Fades and slides its child in once, after [delay]. Shows the child at once under reduced motion.
+class FadeSlideIn extends StatefulWidget {
+  const FadeSlideIn({super.key, required this.child, this.delay = Duration.zero, this.offset = const Offset(0, .18)});
+  final Widget child;
+  final Duration delay;
+  final Offset offset;
+
+  @override
+  State<FadeSlideIn> createState() => _FadeSlideInState();
+}
+
+class _FadeSlideInState extends State<FadeSlideIn> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
+
+  @override
+  void initState() {
+    super.initState();
+    if (KMotion.reduce) {
+      _c.value = 1;
+    } else {
+      Future.delayed(widget.delay, () {
+        if (mounted) _c.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = CurvedAnimation(parent: _c, curve: Curves.easeOutCubic);
+    return FadeTransition(
+      opacity: a,
+      child: SlideTransition(position: Tween(begin: widget.offset, end: Offset.zero).animate(a), child: widget.child),
+    );
+  }
+}
+
+/// Three bouncing dots: "someone is typing".
+class TypingDots extends StatefulWidget {
+  const TypingDots({super.key, this.color = KC.mute});
+  final Color color;
+
+  @override
+  State<TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<TypingDots> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+
+  @override
+  void initState() {
+    super.initState();
+    if (!KMotion.reduce) _c.repeat();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < 3; i++)
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              width: 6,
+              height: 6,
+              transform: Matrix4.translationValues(0, -3 * max(0, sin((_c.value - i * .18) * 2 * pi)), 0),
+              decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color),
+            ),
+        ],
+      ),
     );
   }
 }

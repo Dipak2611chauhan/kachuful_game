@@ -17,6 +17,9 @@ import 'lobby_screen.dart';
 import 'store_screen.dart';
 import 'tables_screen.dart';
 
+/// The app's navigator, so layers drawn above it (the ad) can catch the system back button.
+final appNavigator = GlobalKey<NavigatorState>();
+
 /// Picks the screen to show from the app state, and handles the system back button.
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -57,7 +60,7 @@ class _ShellState extends State<Shell> {
               };
         final key = _splash ? 'splash' : (a.screen == Screen.game ? 'g${a.gameId}' : a.screen.name);
         return PopScope(
-          canPop: !_splash && (a.screen == Screen.home || a.screen == Screen.lang),
+          canPop: !_splash && (a.screen == Screen.home || (a.screen == Screen.lang && a.p.lang.isEmpty)),
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) a.back();
           },
@@ -198,7 +201,14 @@ class RootFrame extends StatelessWidget {
             KT.update(box.biggest);
             return Stack(children: [
               Positioned.fill(child: content),
-              if (desktop) Positioned(right: 16, bottom: 16, child: _PreviewToggle(on: false)),
+              if (desktop)
+                // Bottom left during a game: the chat's send button is on the right.
+                Positioned(
+                  left: a.screen == Screen.game ? 16 : null,
+                  right: a.screen == Screen.game ? null : 16,
+                  bottom: 16,
+                  child: _PreviewToggle(on: false),
+                ),
             ]);
           },
         );
@@ -449,13 +459,14 @@ class _EffectsLayerState extends State<_EffectsLayer> with SingleTickerProviderS
 
   void _check() {
     final a = AppState.I;
+    // Under reduced motion the coin counter still counts up, but nothing flies.
     if (a.coinBurstId != _coinId) {
       _coinId = a.coinBurstId;
-      _bursts.add(_Burst(DateTime.now(), false));
+      if (!KMotion.reduce) _bursts.add(_Burst(DateTime.now(), false));
     }
     if (a.confettiId != _confId) {
       _confId = a.confettiId;
-      _bursts.add(_Burst(DateTime.now(), true));
+      if (!KMotion.reduce) _bursts.add(_Burst(DateTime.now(), true));
     }
     if (_bursts.isNotEmpty && !_tick.isAnimating) _tick.repeat();
   }
@@ -505,7 +516,11 @@ class _EffectsLayerState extends State<_EffectsLayer> with SingleTickerProviderS
         }
       } else {
         final cx = size.width / 2 - 15, cy = size.height / 2 - 15;
-        final tx = size.width - 150.0, ty = top + 14;
+        // Fly to the real coin pill when one is on screen, else to the top centre.
+        final layer = context.findRenderObject() as RenderBox?;
+        final g = CoinPill.targetCentre;
+        final local = (g != null && layer != null && layer.hasSize) ? layer.globalToLocal(g) : null;
+        final tx = (local?.dx ?? size.width / 2) - 15, ty = (local?.dy ?? top + 30) - 15;
         for (var i = 0; i < 12; i++) {
           final sx = cx + (r.nextDouble() - .5) * 160, sy = cy + (r.nextDouble() - .5) * 120;
           final dur = 900 + i * 45.0;
@@ -544,7 +559,9 @@ class _EffectsLayerState extends State<_EffectsLayer> with SingleTickerProviderS
   }
 }
 
-/// Sample video ad (stands in for AdMob in this prototype).
+/// Test video ad shown by TestAdService. It is clearly labelled "Test ad". A rewarded video
+/// only reports [AdOutcome.completed] after the countdown has fully run and Collect is tapped.
+/// Closing early reports skipped; a load failure reports failed. No reward is ever given here.
 class _AdLayer extends StatefulWidget {
   const _AdLayer();
 
@@ -552,10 +569,39 @@ class _AdLayer extends StatefulWidget {
   State<_AdLayer> createState() => _AdLayerState();
 }
 
+enum _AdPhase { loading, playing, ready, failed }
+
+/// An invisible page kept on top while an ad is showing. Without it the system back button would
+/// close the popup underneath the ad, and its reward would be lost.
+class _AdGuardRoute extends PopupRoute<void> {
+  _AdGuardRoute(this.onBack);
+  final VoidCallback onBack;
+
+  @override
+  Color? get barrierColor => null;
+  @override
+  bool get barrierDismissible => false;
+  @override
+  String? get barrierLabel => null;
+  @override
+  Duration get transitionDuration => Duration.zero;
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) onBack();
+        },
+        child: const SizedBox.expand(),
+      );
+}
+
 class _AdLayerState extends State<_AdLayer> {
   AdRequest? _ad;
-  int _left = 0, _total = 0;
+  _AdPhase _phase = _AdPhase.loading;
+  int _left = 0, _total = 1;
   Timer? _t;
+  _AdGuardRoute? _guard;
 
   @override
   void initState() {
@@ -567,17 +613,53 @@ class _AdLayerState extends State<_AdLayer> {
     final a = AppState.I.ad;
     if (a == _ad) return;
     _t?.cancel();
+    final old = _guard;
+    _guard = null;
+    if (old != null && old.isActive) old.navigator?.removeRoute(old);
+    if (a != null) {
+      final g = _guard = _AdGuardRoute(_close);
+      appNavigator.currentState?.push(g);
+    }
     setState(() {
       _ad = a;
-      if (a != null) {
+      _phase = _AdPhase.loading;
+    });
+    if (a == null) return;
+    // Simulated network load.
+    _t = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted || _ad != a) return;
+      if (a.simulateFailure) {
+        setState(() => _phase = _AdPhase.failed);
+        _t = Timer(const Duration(milliseconds: 1400), () => a.finish(AdOutcome.failed));
+        return;
+      }
+      setState(() {
+        _phase = _AdPhase.playing;
         _total = a.rewarded ? 6 : 4;
         _left = _total;
-        _t = Timer.periodic(const Duration(seconds: 1), (tm) {
-          setState(() => _left--);
-          if (_left <= 0) tm.cancel();
-        });
-      }
+      });
+      _t = Timer.periodic(const Duration(seconds: 1), (tm) {
+        if (!mounted) return tm.cancel();
+        setState(() => _left--);
+        if (_left <= 0) {
+          tm.cancel();
+          setState(() => _phase = _AdPhase.ready);
+        }
+      });
     });
+  }
+
+  void _close() {
+    final ad = _ad;
+    if (ad == null) return;
+    if (_phase == _AdPhase.ready) {
+      ad.finish(AdOutcome.completed);
+    } else if (_phase == _AdPhase.failed) {
+      ad.finish(AdOutcome.failed);
+    } else {
+      // Interstitials have nothing to earn, so closing one early is fine.
+      ad.finish(ad.rewarded ? AdOutcome.skipped : AdOutcome.completed);
+    }
   }
 
   @override
@@ -591,6 +673,34 @@ class _AdLayerState extends State<_AdLayer> {
   Widget build(BuildContext context) {
     final ad = _ad;
     if (ad == null) return const SizedBox.shrink();
+    final h = min(300.0, MediaQuery.sizeOf(context).height * .44);
+    Widget stage;
+    switch (_phase) {
+      case _AdPhase.loading:
+        stage = Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox.square(dimension: 36, child: CircularProgressIndicator(strokeWidth: 3, color: KC.gold)),
+          const SizedBox(height: 14),
+          Text(t('adLoading'), style: body(14, color: Colors.white70, weight: FontWeight.w600)),
+        ]);
+      case _AdPhase.failed:
+        stage = Column(mainAxisSize: MainAxisSize.min, children: [
+          const AppIcon('warning', size: 40, color: KC.warning),
+          const SizedBox(height: 12),
+          Text(t('adFailedT'), style: body(16, color: Colors.white, weight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(t('adFailed'), textAlign: TextAlign.center, style: body(13, color: Colors.white70)),
+        ]);
+      case _AdPhase.playing:
+      case _AdPhase.ready:
+        stage = Column(mainAxisSize: MainAxisSize.min, children: [
+          const AppIcon('video', size: 44, color: Colors.white),
+          const SizedBox(height: 10),
+          Text(t('testAd'), style: body(24, color: Colors.white, weight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text(t('adSample'), textAlign: TextAlign.center, style: body(13, color: Colors.white70, weight: FontWeight.w500)),
+        ]);
+    }
+    final ready = _phase == _AdPhase.ready;
     return Positioned.fill(
       child: Container(
         color: const Color(0xE6000000),
@@ -601,90 +711,61 @@ class _AdLayerState extends State<_AdLayer> {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: const Color(0xFF101018),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: const Color(0xFF333333)),
+            borderRadius: BorderRadius.circular(KR.lg),
+            border: Border.all(color: KC.stroke),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                 child: Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                      decoration: BoxDecoration(color: KC.gold, borderRadius: BorderRadius.circular(4)),
-                      child: Text(
-                        t('ad'),
-                        style: body(11, color: const Color(0xFF2A0712), weight: FontWeight.w800),
-                      ),
-                    ),
+                    KTag(t('testAdTag'), color: KC.warning),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        _left > 0 ? (ad.rewarded ? t('reward', {'s': _left}) : '${_left}s') : '',
+                        _phase == _AdPhase.playing
+                            ? (ad.rewarded ? t('reward', {'s': _left}) : '${_left}s')
+                            : (ready && ad.rewarded ? t('adEarned') : ''),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: body(13, color: const Color(0xFFBBBBBB), weight: FontWeight.w500),
                       ),
                     ),
-                    if (_left <= 0)
-                      GestureDetector(
-                        onTap: () => AppState.I.closeAd(),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(99)),
-                          child: Text(
-                            ad.rewarded ? t('collect') : t('skip'),
-                            style: body(13, color: const Color(0xFF111111), weight: FontWeight.w800),
-                          ),
+                    if (ready)
+                      KButton(
+                        label: ad.rewarded ? t('collect') : t('skip'),
+                        size: 'sm',
+                        expand: false,
+                        onTap: _close,
+                      )
+                    else
+                      PressScale(
+                        onTap: _close,
+                        label: t('closeBtn'),
+                        child: const SizedBox.square(
+                          dimension: 44,
+                          child: Center(child: AppIcon('close', size: 18, color: Colors.white70)),
                         ),
                       ),
                   ],
                 ),
               ),
               Container(
-                height: min(300.0, MediaQuery.sizeOf(context).height * .48),
+                height: h,
                 width: double.infinity,
                 alignment: Alignment.center,
                 padding: const EdgeInsets.all(20),
                 decoration: const BoxDecoration(
                   gradient: LinearGradient(colors: [Color(0xFF2B2D8F), Color(0xFF8A2BE2)]),
                 ),
-                child: Stack(
-                  children: [
-                    const Positioned(
-                      left: 10,
-                      top: 10,
-                      child: CircleAvatar(radius: 26, backgroundColor: Color(0xFF3FD0C9)),
-                    ),
-                    const Positioned(
-                      right: 10,
-                      bottom: 10,
-                      child: CircleAvatar(radius: 34, backgroundColor: Color(0xFFFFB020)),
-                    ),
-                    Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Your brand here',
-                            style: body(30, color: Colors.white, weight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            t('adSample'),
-                            textAlign: TextAlign.center,
-                            style: body(14, color: Colors.white.withValues(alpha: .9), weight: FontWeight.w500),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                child: stage,
               ),
               SizedBox(
                 height: 4,
                 child: LinearProgressIndicator(
-                  value: 1 - _left / _total,
+                  value: _phase == _AdPhase.loading ? null : (ready ? 1 : 1 - _left / _total),
                   backgroundColor: const Color(0xFF333333),
                   color: KC.gold,
                 ),
@@ -697,8 +778,6 @@ class _AdLayerState extends State<_AdLayer> {
   }
 }
 
-
-/// Header for inner screens: back button, title and coin balance.
 class ScreenHeader extends StatelessWidget {
   const ScreenHeader({super.key, required this.title, required this.onBack, required this.onCoins});
   final String title;

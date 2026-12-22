@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../cosmetics/cosmetics.dart';
 import '../game/cards.dart';
@@ -36,7 +35,8 @@ class _Msg {
   final int player;
   final String text;
   final DateTime at;
-  final int id = DateTime.now().microsecondsSinceEpoch;
+  final int id = ++_seq;
+  static int _seq = 0;
 }
 
 class _GameScreenState extends State<GameScreen> {
@@ -46,6 +46,8 @@ class _GameScreenState extends State<GameScreen> {
   bool _chatOpen = false;
   int _unread = 0;
   final List<_Msg> _chat = [];
+  int? _typing; // a simulated player who is typing
+  (String, String)? _banner; // round banner on the felt
   final List<_Msg> _bubbles = [];
   final TextEditingController _chatInput = TextEditingController();
   final ScrollController _chatScroll = ScrollController();
@@ -53,7 +55,10 @@ class _GameScreenState extends State<GameScreen> {
   int _tickerId = 0;
   int _payout = 0;
   bool _doubled = false;
+  bool _adBusy = false;
+  String _gameId = '';
   bool _finished = false;
+  bool _leaving = false; // Play again / Home was tapped (stops a second tap)
 
   AppState get a => AppState.I;
 
@@ -93,10 +98,14 @@ class _GameScreenState extends State<GameScreen> {
   void _onEvent(String e, Map<String, Object?> d) {
     switch (e) {
       case 'roundStart':
-        a.toast(
-          '${t('trump')} ${game.trump.symbol} ${tm('suits', _suitKey(game.trump))} · ${t('cards', {'n': game.cardsThisRound})}',
-          title: t('round', {'a': game.roundIndex + 1, 'b': game.rounds.length}),
+        final b = (
+          game.roundIndex == 0 ? t('letsPlay') : t('round', {'a': game.roundIndex + 1, 'b': game.rounds.length}),
+          '${t('trump')} ${game.trump.symbol} ${tm('suits', _suitKey(game.trump))} · ${t('cardsEach', {'n': game.cardsThisRound})}',
         );
+        setState(() => _banner = b);
+        Timer(const Duration(milliseconds: 1900), () {
+          if (mounted && _banner == b) setState(() => _banner = null);
+        });
       case 'bid':
         a.sfx('bid');
         _tick(t('called', {'p': pname(d['p'] as int), 'b': d['b']}));
@@ -126,6 +135,7 @@ class _GameScreenState extends State<GameScreen> {
     if (_finished) return;
     _finished = true;
     final me = game.me;
+    _gameId = 'winX2:${DateTime.now().microsecondsSinceEpoch}';
     _payout = a.finishGame(
       rank: game.rankOf(0),
       total: me.total,
@@ -157,12 +167,18 @@ class _GameScreenState extends State<GameScreen> {
     a.sfx('tap');
     _chatInput.clear();
     _say(0, s.length > 80 ? s.substring(0, 80) : s);
-    // Simulated players answer sometimes.
-    if (_rng.nextDouble() < .65) {
+    // Simulated players answer sometimes, after a short "typing…".
+    if (_rng.nextDouble() < .65 && _typing == null) {
       final who = 1 + _rng.nextInt(game.n - 1);
       final lines = tl('ch');
-      Timer(Duration(milliseconds: 900 + _rng.nextInt(900)), () {
-        if (mounted) _say(who, lines[[0, 4, 5, 3][_rng.nextInt(4)]]);
+      Timer(Duration(milliseconds: 400 + _rng.nextInt(400)), () {
+        if (!mounted) return;
+        setState(() => _typing = who);
+        Timer(Duration(milliseconds: 1100 + _rng.nextInt(800)), () {
+          if (!mounted) return;
+          setState(() => _typing = null);
+          _say(who, lines[[0, 4, 5, 3][_rng.nextInt(4)]]);
+        });
       });
     }
   }
@@ -184,11 +200,15 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _playAgain() {
+    if (_leaving) return;
+    _leaving = true;
     game.halt();
     a.maybeInterstitial(() => a.playAgain(() => openBroke(context)), skip: _doubled);
   }
 
   void _home() {
+    if (_leaving) return;
+    _leaving = true;
     game.halt();
     a.maybeInterstitial(() => a.go(Screen.home), skip: _doubled);
   }
@@ -209,6 +229,8 @@ class _GameScreenState extends State<GameScreen> {
     );
     if (!mounted) return;
     if (leave == true) {
+      // The game can end while the question is open; it has already been counted then.
+      if (game.phase == Phase.gameOver) return _home();
       game.halt();
       a.leaveGame();
     }
@@ -273,6 +295,8 @@ class _GameScreenState extends State<GameScreen> {
     final th = tableThemeById(a.p.tableTheme);
     return Scaffold(
       backgroundColor: KC.bg,
+      // The table keeps its size when the keyboard opens; the chat panel moves up instead.
+      resizeToAvoidBottomInset: false,
       body: Container(
         decoration: BoxDecoration(gradient: KC.pageGradient(th.accent)),
         child: ListenableBuilder(
@@ -281,7 +305,7 @@ class _GameScreenState extends State<GameScreen> {
             final showResults = game.phase == Phase.roundOver || game.phase == Phase.gameOver;
             final pad = MediaQuery.paddingOf(context);
             final size = MediaQuery.sizeOf(context);
-            final wideChat = size.width >= 820;
+            final wideChat = size.width >= 820 && size.height >= 560;
             // Short landscape screens: table on the left, your call and cards on the right.
             final landscape = size.width > size.height && size.height < 560;
             final main = Column(
@@ -293,7 +317,7 @@ class _GameScreenState extends State<GameScreen> {
                       children: [
                         Expanded(child: Padding(padding: EdgeInsets.only(left: pad.left), child: _table(th))),
                         SizedBox(
-                          width: min(440.0, size.width * .46),
+                          width: _dockWidth(size),
                           child: Padding(
                             padding: EdgeInsets.only(bottom: pad.bottom, right: pad.right),
                             child: SingleChildScrollView(
@@ -322,13 +346,11 @@ class _GameScreenState extends State<GameScreen> {
             );
             return Stack(
               children: [
-                if (wideChat && _chatOpen)
-                  Row(children: [
-                    Expanded(child: main),
-                    SizedBox(width: 340, child: _chatPanel(pad, side: true)),
-                  ])
-                else
-                  main,
+                // Always the same row, so opening the chat doesn't deal the cards again.
+                Row(children: [
+                  Expanded(child: main),
+                  if (wideChat && _chatOpen) SizedBox(width: 340, child: _chatPanel(pad, side: true)),
+                ]),
                 if (!wideChat && _chatOpen) _chatPanel(pad, side: false),
                 if (showResults) _results(),
               ],
@@ -437,7 +459,47 @@ class _GameScreenState extends State<GameScreen> {
     return l == 0 ? Offset.zero : Offset(dx / l, dy / l);
   }
 
+  /// The table with the round banner ("Round 2 of 7 · trump ♥") laid over the felt.
   Widget _table(TableTheme th) {
+    final b = _banner;
+    return Stack(
+      children: [
+        Positioned.fill(child: _tableCore(th)),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: KMotion.d(320),
+                transitionBuilder: (c, an) => FadeTransition(
+                  opacity: an,
+                  child: ScaleTransition(scale: Tween(begin: .8, end: 1.0).animate(CurvedAnimation(parent: an, curve: KMotion.pop)), child: c),
+                ),
+                child: b == null
+                    ? const SizedBox.shrink()
+                    : Container(
+                        key: ValueKey(b),
+                        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xE6120A16),
+                          borderRadius: BorderRadius.circular(KR.lg),
+                          border: Border.all(color: KC.gold.withValues(alpha: .7), width: 1.5),
+                          boxShadow: [...KShadow.lg, ...KShadow.glow(KC.gold, .25)],
+                        ),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          GoldText(b.$1, size: 24),
+                          const SizedBox(height: 2),
+                          Text(b.$2, textAlign: TextAlign.center, style: body(13.5, color: KC.ink, weight: FontWeight.w600)),
+                        ]),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tableCore(TableTheme th) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
       child: LayoutBuilder(
@@ -704,7 +766,7 @@ class _GameScreenState extends State<GameScreen> {
       onTap: disabled
           ? null
           : () {
-              HapticFeedback.selectionClick();
+              a.vibrate(20);
               game.placeBid(0, b);
             },
       sound: null,
@@ -779,6 +841,9 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  /// Width of the call and cards column on short landscape screens.
+  double _dockWidth(Size screen) => min(440.0, screen.width * .46);
+
   /// Card width that always fits: by the screen width and by the screen height.
   double _handCardWidth(double maxW, Size screen) {
     final byWidth = maxW / 5.4;
@@ -835,7 +900,7 @@ class _GameScreenState extends State<GameScreen> {
           child: GestureDetector(
             onTap: canPlay
                 ? () {
-                    HapticFeedback.lightImpact();
+                    a.vibrate(20);
                     game.playCard(0, c);
                   }
                 : null,
@@ -856,6 +921,17 @@ class _GameScreenState extends State<GameScreen> {
   // ---------------- chat ----------------
 
   Widget _chatPanel(EdgeInsets pad, {required bool side}) {
+    final screenH = MediaQuery.sizeOf(context).height;
+    final kb = MediaQuery.viewInsetsOf(context).bottom;
+    final free = screenH - kb - pad.top;
+    final screen = MediaQuery.sizeOf(context);
+    // Short landscape screens: the chat covers the table only, so your cards stay playable.
+    final landscape = !side && screen.width > screen.height && screenH < 560;
+    final height = side
+        ? free
+        : landscape
+            ? (kb > 0 ? free - 8 : free - KT.sz(56))
+            : min(min(screenH * .62, 520.0), free - 8);
     final panel = Container(
       decoration: BoxDecoration(
         color: KC.surface.withValues(alpha: .98),
@@ -863,7 +939,7 @@ class _GameScreenState extends State<GameScreen> {
         border: side ? const Border(left: BorderSide(color: KC.stroke)) : Border.all(color: KC.strokeStrong),
         boxShadow: KShadow.lg,
       ),
-      padding: EdgeInsets.fromLTRB(12, side ? pad.top + 10 : 10, 12 + (side ? pad.right : 0), 10 + pad.bottom),
+      padding: EdgeInsets.fromLTRB(12, side ? pad.top + 10 : 10, 12 + (side ? pad.right : 0), 10 + (side && kb > 0 ? kb : pad.bottom)),
       child: Column(
         children: [
           Row(
@@ -873,7 +949,7 @@ class _GameScreenState extends State<GameScreen> {
               Expanded(child: Text(t('chat'), style: Ty.h3)),
               PressScale(
                 onTap: _toggleChat,
-                label: 'Close',
+                label: t('closeBtn'),
                 child: Container(
                   width: 34,
                   height: 34,
@@ -885,17 +961,36 @@ class _GameScreenState extends State<GameScreen> {
           ),
           const SizedBox(height: 8),
           Expanded(
-            child: _chat.isEmpty
-                ? Center(child: Text(t('chatEmpty'), textAlign: TextAlign.center, style: Ty.bodyS))
+            child: _chat.isEmpty && _typing == null
+                ? Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon3D('chat', size: 44),
+                      const SizedBox(height: 10),
+                      Text(t('chatEmpty'), textAlign: TextAlign.center, style: Ty.bodyS),
+                    ]),
+                  )
                 : ListView.builder(
                     controller: _chatScroll,
                     reverse: true,
-                    itemCount: _chat.length,
-                    itemBuilder: (context, k) => _chatRow(_chat[_chat.length - 1 - k]),
+                    physics: const BouncingScrollPhysics(),
+                    itemCount: _chat.length + (_typing != null ? 1 : 0),
+                    itemBuilder: (context, k) {
+                      if (_typing != null) {
+                        if (k == 0) return _typingRow(_typing!);
+                        k--;
+                      }
+                      final m = _chat[_chat.length - 1 - k];
+                      final fresh = DateTime.now().difference(m.at).inMilliseconds < 800;
+                      final row = _chatRow(m);
+                      return fresh
+                          ? FadeSlideIn(key: ObjectKey(m), offset: Offset(m.player == 0 ? .15 : -.15, .2), child: row)
+                          : row;
+                    },
                   ),
           ),
           const SizedBox(height: 8),
-          SizedBox(
+          // Quick lines make way for the messages when the keyboard leaves little room.
+          if (height >= 230) SizedBox(
             height: 36,
             child: ListView(
               scrollDirection: Axis.horizontal,
@@ -969,13 +1064,37 @@ class _GameScreenState extends State<GameScreen> {
       ),
     );
     if (side) return panel;
-    final h = MediaQuery.sizeOf(context).height;
     return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: min(h * .62, 520),
+      left: landscape ? pad.left : 0,
+      right: landscape ? _dockWidth(screen) : 0,
+      bottom: kb,
+      height: height,
       child: Material(type: MaterialType.transparency, child: panel),
+    );
+  }
+
+  Widget _typingRow(int who) {
+    final color = Color(game.players[who].colorValue);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(children: [
+        PlayerAvatar(name: pname(who), color: color, size: 28, online: true),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: .07),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: KC.stroke),
+          ),
+          child: const TypingDots(),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(t('typing', {'n': pname(who)}),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: Ty.caption),
+        ),
+      ]),
     );
   }
 
@@ -1012,7 +1131,7 @@ class _GameScreenState extends State<GameScreen> {
         mainAxisAlignment: me ? MainAxisAlignment.end : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!me) ...[PlayerAvatar(name: pname(m.player), color: color, size: 28), const SizedBox(width: 6)],
+          if (!me) ...[PlayerAvatar(name: pname(m.player), color: color, size: 28, online: true), const SizedBox(width: 6)],
           Flexible(child: bubble),
         ],
       ),
@@ -1031,7 +1150,7 @@ class _GameScreenState extends State<GameScreen> {
     final String? icon;
     if (over) {
       title = rank == 1 ? t('champ') : t('wins', {'p': pname(order.first)});
-      sub = rank == 1 ? t('champSub') : t('fin', {'r': rank});
+      sub = rank == 1 ? t('champSub') : '${t('fin', {'r': rank})} ${t('youLost')}';
       icon = rank == 1 ? 'trophy' : 'crown';
     } else {
       title = mine.points > 0 ? t('nailed') : t('close');
@@ -1061,6 +1180,8 @@ class _GameScreenState extends State<GameScreen> {
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: 520, maxHeight: MediaQuery.sizeOf(context).height * .94),
             child: SheetFrame(
+              // The buttons stay on screen however many players are listed.
+              footer: _resultButtons(over),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1071,41 +1192,22 @@ class _GameScreenState extends State<GameScreen> {
                       children: [
                         const CoinIcon(size: 40),
                         const SizedBox(width: 10),
-                        GoldText(t('prizeWon', {'n': fmt(shownPayout)}), size: 34),
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0, end: shownPayout.toDouble()),
+                          duration: KMotion.d(900),
+                          curve: Curves.easeOutCubic,
+                          builder: (_, v, _) => GoldText(t('prizeWon', {'n': fmt(v)}), size: 34),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 14),
                   ],
-                  for (var k = 0; k < order.length; k++) _resultRow(k, order[k], over),
-                  const SizedBox(height: 10),
-                  if (!over)
-                    GoldButton(
-                      label: game.roundIndex + 1 < game.rounds.length
-                          ? t('deal', {'n': game.roundIndex + 2})
-                          : t('final'),
-                      onTap: game.nextRound,
-                    )
-                  else ...[
-                    if (_payout > 0 && !_doubled) ...[
-                      OutlineGoldButton(
-                        label: t('dbl'),
-                        icon: const AppIcon('video', size: 20, color: KC.gold2),
-                        onTap: () => a.showAd(
-                          rewarded: true,
-                          onDone: () {
-                            if (_doubled || !mounted) return;
-                            setState(() => _doubled = true);
-                            a.addCoins(_payout, burst: true);
-                            a.toast(t('gotCoins', {'n': fmt(_payout)}), type: ToastType.success);
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                    GoldButton(label: t('again'), onTap: _playAgain),
-                    const SizedBox(height: 10),
-                    OutlineGoldButton(label: t('home'), onTap: _home),
-                  ],
+                  for (var k = 0; k < order.length; k++)
+                    FadeSlideIn(
+                      key: ValueKey('rr${game.roundIndex}-$over-$k'),
+                      delay: Duration(milliseconds: 120 + 70 * k),
+                      child: _resultRow(k, order[k], over),
+                    ),
                 ],
               ),
             ),
@@ -1113,6 +1215,52 @@ class _GameScreenState extends State<GameScreen> {
         ),
       ),
     );
+  }
+
+  Widget _resultButtons(bool over) {
+    if (!over) {
+      return GoldButton(
+        label: game.roundIndex + 1 < game.rounds.length ? t('deal', {'n': game.roundIndex + 2}) : t('final'),
+        onTap: game.nextRound,
+      );
+    }
+    final again = GoldButton(label: t('again'), onTap: _playAgain);
+    final home = OutlineGoldButton(label: t('home'), onTap: _home);
+    final short = MediaQuery.sizeOf(context).height < 560;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_payout > 0 && !_doubled) ...[
+          OutlineGoldButton(
+            label: t('dbl'),
+            icon: const AppIcon('video', size: 20, color: KC.gold2),
+            onTap: _adBusy ? null : _doublePrize,
+          ),
+          const SizedBox(height: 10),
+        ],
+        // Side by side on short landscape screens, to leave room for the scores.
+        if (short)
+          Row(children: [Expanded(child: home), const SizedBox(width: 10), Expanded(child: again)])
+        else ...[
+          again,
+          const SizedBox(height: 10),
+          home,
+        ],
+      ],
+    );
+  }
+
+  /// Paid once per game, and only after a completed video.
+  Future<void> _doublePrize() async {
+    setState(() => _adBusy = true);
+    final ok = await a.watchRewarded();
+    if (!mounted) return;
+    setState(() => _adBusy = false);
+    if (ok && a.redeem(_gameId, _payout, 'winX2')) {
+      setState(() => _doubled = true);
+      a.toast(t('gotCoins', {'n': fmt(_payout)}), type: ToastType.success);
+      a.confetti();
+    }
   }
 
   Widget _resultRow(int place, int i, bool over) {
@@ -1133,8 +1281,9 @@ class _GameScreenState extends State<GameScreen> {
           SizedBox(
             width: 22,
             child: Text(
-              '${place + 1}',
-              style: body(15, color: place == 0 ? const Color(0xFFFFD970) : KC.mute, weight: FontWeight.w900),
+              // Players with the same score share a place.
+              '${game.rankOf(i)}',
+              style: body(15, color: game.rankOf(i) == 1 ? const Color(0xFFFFD970) : KC.mute, weight: FontWeight.w900),
             ),
           ),
           PlayerAvatar(name: pname(i), color: Color(isMe ? a.p.color : p.colorValue), size: 34),

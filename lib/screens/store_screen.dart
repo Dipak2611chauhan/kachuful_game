@@ -125,7 +125,9 @@ Widget itemPreview(StoreKind kind, String id, {double scale = 1}) {
         gradient: RadialGradient(colors: [Color.lerp(d.backAccent, KC.bg, .55)!, KC.bg2], radius: .9),
       ),
       alignment: Alignment.center,
-      child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      // Shrinks the cards on narrow phones instead of cutting them off.
+      child: FittedBox(fit: BoxFit.scaleDown, child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Transform.rotate(angle: -.14, child: CardBack(width: cw, design: d)),
@@ -137,7 +139,7 @@ Widget itemPreview(StoreKind kind, String id, {double scale = 1}) {
           SizedBox(width: cw * .08),
           Transform.rotate(angle: .14, child: CardFace(card: const PlayingCard(Suit.hearts, 13), width: cw, design: d)),
         ],
-      ),
+      )),
     );
   }
   final th = tableThemeById(id);

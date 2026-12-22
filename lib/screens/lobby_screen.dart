@@ -175,7 +175,8 @@ class _LobbyScreenState extends State<LobbyScreen> with SingleTickerProviderStat
                   onTap: () async {
                     final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(msg)}');
                     try {
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      if (!ok) a.toast(msg);
                     } catch (_) {
                       a.toast(msg);
                     }

@@ -9,7 +9,10 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../i18n.dart';
+import 'ad_service.dart';
 import 'store_service.dart';
+
+export 'ad_service.dart' show AdOutcome, AdRequest;
 
 // ---------------- game data ----------------
 
@@ -106,7 +109,15 @@ int prizeFor(int entry, int players) => entry == 0 ? 0 : ((entry * players * 0.9
 
 String dayKey(DateTime d) => '${d.year}-${d.month}-${d.day}';
 String todayKey() => dayKey(DateTime.now());
-String yesterdayKey() => dayKey(DateTime.now().subtract(const Duration(days: 1)));
+String yesterdayKey() {
+  // By calendar day, so a clock change (daylight saving) can't skip a day and break the streak.
+  final d = DateTime.now();
+  return dayKey(DateTime(d.year, d.month, d.day - 1));
+}
+
+/// Text of a friend's message. Only the built-in messages are translated; whatever a player typed
+/// is shown exactly as typed.
+String messageText(Object? s) => const {'msgHi', 'msgRematch'}.contains(s) ? t('$s') : '$s';
 
 String hms(int ms) {
   final s = (ms / 1000).ceil();
@@ -131,6 +142,10 @@ class Profile {
   List<Map<String, dynamic>> inbox = []; // notifications, newest first
   List<Map<String, dynamic>> messages = []; // messages from friends, newest first
   bool reduceMotion = false;
+  int winStreak = 0, bestStreak = 0;
+  List<Map<String, dynamic>> coinLog = []; // coin history, newest first
+  List<String> claimed = []; // reward ids already paid out (stops double claims)
+  List<String> achieved = []; // achievement ids already unlocked
   String spinDay = '', adSpinDay = '';
   int adSpins = 0;
   String dailyDay = '';
@@ -162,6 +177,11 @@ class Profile {
     'inbox': inbox,
     'messages': messages,
     'reduceMotion': reduceMotion,
+    'winStreak': winStreak,
+    'bestStreak': bestStreak,
+    'coinLog': coinLog,
+    'claimed': claimed,
+    'achieved': achieved,
     'spinDay': spinDay,
     'adSpinDay': adSpinDay,
     'adSpins': adSpins,
@@ -199,6 +219,11 @@ class Profile {
     inbox = maps('inbox');
     messages = maps('messages');
     reduceMotion = g('reduceMotion', reduceMotion);
+    winStreak = g('winStreak', winStreak);
+    bestStreak = g('bestStreak', bestStreak);
+    coinLog = maps('coinLog');
+    claimed = (j['claimed'] as List?)?.cast<String>().toList() ?? claimed;
+    achieved = (j['achieved'] as List?)?.cast<String>().toList() ?? achieved;
     // Profiles from the first version: carry over the old table colours.
     if (j['tableTheme'] == null && j['theme'] is String) {
       tableTheme = kOldThemeMap[j['theme']] ?? 'velvet';
@@ -261,11 +286,6 @@ class ToastItem {
   final String? title;
 }
 
-class AdRequest {
-  AdRequest(this.rewarded, this.onDone);
-  final bool rewarded;
-  final VoidCallback onDone;
-}
 
 /// Everything outside the card table: screens, coins, rewards, settings.
 class AppState extends ChangeNotifier implements StoreWallet {
@@ -369,7 +389,9 @@ class AppState extends ChangeNotifier implements StoreWallet {
   @override
   void commitPurchase(StoreKind kind, String id, int price) {
     p.coins -= price;
+    logCoins(-price, 'store');
     ownedOf(kind).add(id);
+    checkAchievements();
     save();
     notifyListeners();
   }
@@ -425,6 +447,47 @@ class AppState extends ChangeNotifier implements StoreWallet {
     notifyListeners();
   }
 
+  void markRead(Map<String, dynamic> n) {
+    if (n['read'] == true) return;
+    n['read'] = true;
+    save();
+    notifyListeners();
+  }
+
+  void removeNote(Map<String, dynamic> n) {
+    p.inbox.remove(n);
+    save();
+    notifyListeners();
+  }
+
+  /// Conversation with one friend: [{me, text, t}], oldest first. Older saves only have the last line.
+  List<Map<String, dynamic>> threadOf(Map<String, dynamic> f) {
+    final th = (f['thread'] as List?)?.map((e) => (e as Map).cast<String, dynamic>()).toList();
+    if (th != null) return th;
+    final first = [
+      {'me': false, 'text': '${f['text']}', 't': f['t'] ?? DateTime.now().millisecondsSinceEpoch}
+    ];
+    f['thread'] = first;
+    return first;
+  }
+
+  /// Adds a line to a friend conversation (me = sent by the player).
+  void addToThread(Map<String, dynamic> f, String text, {required bool me}) {
+    final th = threadOf(f);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    th.add({'me': me, 'text': text, 't': now});
+    if (th.length > 50) th.removeRange(0, th.length - 50);
+    f['thread'] = th;
+    f['text'] = text;
+    f['t'] = now;
+    f['read'] = me;
+    // Newest conversation first.
+    p.messages.remove(f);
+    p.messages.insert(0, f);
+    save();
+    notifyListeners();
+  }
+
   void clearInbox() {
     p.inbox.clear();
     save();
@@ -435,15 +498,21 @@ class AppState extends ChangeNotifier implements StoreWallet {
 
   final Map<String, int> _lastPlay = {};
 
+  /// One player per sound, reused every time. Low-latency players on Android never report that they
+  /// finished, so a new player per sound would never be released.
+  final Map<String, AudioPlayer> _players = {};
+
   void sfx(String k) {
     if (!p.sound) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (_lastPlay[k] ?? 0) < 40) return;
     _lastPlay[k] = now;
     try {
-      final pl = AudioPlayer();
-      pl.onPlayerComplete.first.then((_) => pl.dispose());
-      pl.play(AssetSource('sfx/$k.wav'), mode: PlayerMode.lowLatency).catchError((_) {});
+      final pl = _players[k] ??= AudioPlayer()..setReleaseMode(ReleaseMode.stop).catchError((_) {});
+      pl
+          .stop()
+          .then((_) => pl.play(AssetSource('sfx/$k.wav'), mode: PlayerMode.lowLatency))
+          .catchError((_) {});
     } catch (_) {}
   }
 
@@ -472,8 +541,16 @@ class AppState extends ChangeNotifier implements StoreWallet {
     if (toasts.length != before) notifyListeners();
   }
 
-  void addCoins(int n, {bool burst = false}) {
+  /// Coin history entry (newest first, last 60 kept).
+  void logCoins(int delta, String reason) {
+    p.coinLog.insert(0, {'d': delta, 'r': reason, 't': DateTime.now().millisecondsSinceEpoch});
+    if (p.coinLog.length > 60) p.coinLog.removeRange(60, p.coinLog.length);
+  }
+
+  void addCoins(int n, {bool burst = false, String reason = 'bonus'}) {
     p.coins += n;
+    logCoins(n, reason);
+    checkAchievements();
     save();
     if (burst) {
       coinBurstId++;
@@ -482,6 +559,40 @@ class AppState extends ChangeNotifier implements StoreWallet {
       sfx('coin');
     }
     notifyListeners();
+  }
+
+  /// Pays a reward once. Returns false if this reward id was already paid.
+  bool redeem(String id, int amount, String reason) {
+    if (p.claimed.contains(id)) return false;
+    p.claimed.add(id);
+    if (p.claimed.length > 200) p.claimed.removeRange(0, p.claimed.length - 200);
+    addCoins(amount, burst: true, reason: reason);
+    return true;
+  }
+
+  // ---------------- achievements ----------------
+
+  /// id, icon, progress, goal.
+  List<(String, String, int, int)> get achievements => [
+        ('firstWin', 'trophy', p.wins, 1),
+        ('games10', 'cards', p.games, 10),
+        ('streak3', 'fire', p.bestStreak, 3),
+        ('hits25', 'target', p.hits, 25),
+        ('collector', 'palette', p.ownedCards.length + p.ownedTables.length - 2, 3),
+        ('level5', 'star', level, 5),
+        ('games50', 'medal', p.games, 50),
+        ('rich', 'coin', p.coins, 10000),
+      ];
+
+  void checkAchievements() {
+    for (final (id, icon, have, need) in achievements) {
+      if (have >= need && !p.achieved.contains(id)) {
+        p.achieved.add(id);
+        notify(icon, 'achUnlocked', 'ach_$id');
+        Timer(const Duration(milliseconds: 1200),
+            () => toast(t('ach_$id'), type: ToastType.success, title: t('achUnlocked')));
+      }
+    }
   }
 
   void confetti() {
@@ -508,22 +619,40 @@ class AppState extends ChangeNotifier implements StoreWallet {
 
   int get missionsClaimable => kMissions.where((m) => mVal(m.id) >= m.n && !mClaimed.contains(m.id)).length;
 
-  bool claimMission(String id) {
+  bool canClaimMission(String id) {
     final m = kMissions.firstWhere((x) => x.id == id);
-    if (mVal(id) < m.n || mClaimed.contains(id)) return false;
+    return mVal(id) >= m.n && !mClaimed.contains(id);
+  }
+
+  bool claimMission(String id, [int mult = 1]) {
+    final m = kMissions.firstWhere((x) => x.id == id);
+    if (!canClaimMission(id)) return false;
+    if (!redeem('mission:${todayKey()}:$id', m.reward * mult, mult > 1 ? 'missionX2' : 'mission')) return false;
     md['claimed'] = [...mClaimed, id];
-    addCoins(m.reward, burst: true);
-    toast(t('gotCoins', {'n': m.reward}), type: ToastType.success);
+    save();
     return true;
   }
 
   int get chestLeft => max(0, p.chestAt - DateTime.now().millisecondsSinceEpoch);
 
-  void openChest() {
-    final amt = 150 + rng.nextInt(26) * 10;
+  /// The chest's coins are rolled once per chest and kept, so reopening the popup can't re-roll them.
+  int get chestAmount => 150 + Random(p.chestAt).nextInt(26) * 10;
+
+  /// Makes the chest ready right away (after a completed video).
+  void unlockChestNow() {
+    p.chestAt = DateTime.now().millisecondsSinceEpoch - 1;
+    save();
+    notifyListeners();
+  }
+
+  bool openChest([int mult = 1]) {
+    if (chestLeft > 0) return false;
+    final amt = chestAmount * mult;
+    if (!redeem('chest:${p.chestAt}', amt, mult > 1 ? 'chestX2' : 'chest')) return false;
     p.chestAt = DateTime.now().millisecondsSinceEpoch + kChestMs;
-    addCoins(amt, burst: true);
-    toast(t('gotCoins', {'n': fmt(amt)}), type: ToastType.success);
+    save();
+    notifyListeners();
+    return true;
   }
 
   // ---------------- daily / spin ----------------
@@ -534,14 +663,16 @@ class AppState extends ChangeNotifier implements StoreWallet {
     return (claimed: claimed, day: day);
   }
 
-  void claimDaily(int mult) {
+  bool claimDaily(int mult) {
     final st = dailyState;
-    if (st.claimed) return;
+    if (st.claimed) return false;
     final amt = kDaily[st.day - 1] * mult;
+    if (!redeem('daily:${todayKey()}', amt, mult > 1 ? 'dailyX2' : 'daily')) return false;
     p.streak = st.day;
     p.dailyDay = todayKey();
-    addCoins(amt, burst: true);
-    toast(t('gotCoins', {'n': fmt(amt)}), type: ToastType.success);
+    save();
+    notifyListeners();
+    return true;
   }
 
   bool get spinFree => p.spinDay != todayKey();
@@ -558,19 +689,46 @@ class AppState extends ChangeNotifier implements StoreWallet {
     return i;
   }
 
-  // ---------------- ads (simulated) ----------------
+  // ---------------- ads ----------------
 
-  void showAd({required bool rewarded, required VoidCallback onDone}) {
-    ad = AdRequest(rewarded, onDone);
+  /// Test ads until a real network (AdMob) is connected. See ad_service.dart.
+  late final TestAdService ads = TestAdService(_presentAd);
+
+  Future<AdOutcome> _presentAd(AdRequest r) {
+    ad = r;
     notifyListeners();
+    return r.result.whenComplete(() {
+      if (ad == r) {
+        ad = null;
+        notifyListeners();
+      }
+    });
   }
 
-  void closeAd() {
-    final a = ad;
-    ad = null;
-    if (a != null && a.rewarded) track('ads');
-    notifyListeners();
-    a?.onDone();
+  /// Shows a rewarded video. True only if it was watched to the end.
+  Future<bool> watchRewarded() async {
+    final o = await ads.showRewarded();
+    switch (o) {
+      case AdOutcome.completed:
+        track('ads');
+        return true;
+      case AdOutcome.skipped:
+        toast(t('adSkipped'), type: ToastType.warning);
+      case AdOutcome.failed:
+        toast(t('adFailed'), type: ToastType.error, title: t('adFailedT'));
+    }
+    return false;
+  }
+
+  /// Older helper: runs [onDone] only after a completed rewarded video (or after an interstitial).
+  void showAd({required bool rewarded, required VoidCallback onDone}) {
+    if (rewarded) {
+      watchRewarded().then((ok) {
+        if (ok) onDone();
+      });
+    } else {
+      ads.showInterstitial().then((_) => onDone());
+    }
   }
 
   /// Every second finished game shows a short ad.
@@ -612,8 +770,12 @@ class AppState extends ChangeNotifier implements StoreWallet {
   bool back() {
     switch (screen) {
       case Screen.home:
-      case Screen.lang:
         return false;
+      case Screen.lang:
+        // First start: nothing to go back to. Opened from Settings: back to the home screen.
+        if (p.lang.isEmpty) return false;
+        go(Screen.home);
+        return true;
       case Screen.game:
         gameBack?.call();
         return true;
@@ -717,6 +879,7 @@ class AppState extends ChangeNotifier implements StoreWallet {
         return false;
       }
       p.coins -= l.entry;
+      logCoins(-l.entry, 'entry');
       save();
       toast(t('entryPaid', {'n': fmt(l.entry)}), type: ToastType.warning);
     }
@@ -763,8 +926,15 @@ class AppState extends ChangeNotifier implements StoreWallet {
     final l = lobby;
     final won = rank == 1 ? (l?.prize ?? 0) : 0;
     p.coins += won;
+    if (won > 0) logCoins(won, 'win');
     p.games++;
-    if (rank == 1) p.wins++;
+    if (rank == 1) {
+      p.wins++;
+      p.winStreak++;
+      p.bestStreak = max(p.bestStreak, p.winStreak);
+    } else {
+      p.winStreak = 0;
+    }
     p.best = max(p.best, total);
     p.calls += rounds;
     p.hits += hits;
@@ -786,6 +956,7 @@ class AppState extends ChangeNotifier implements StoreWallet {
       Timer(const Duration(milliseconds: 1600), () => toast(t('nLevelB', {'n': level}), type: ToastType.success, title: t('nLevelT')));
     }
     if (won > 0) notify('trophy', 'nWinT', 'nWinB', {'n': fmt(won)});
+    checkAchievements();
     track('games');
     if (rank == 1) track('wins');
     track('hits', hits);
@@ -801,9 +972,13 @@ class AppState extends ChangeNotifier implements StoreWallet {
     return won;
   }
 
+  /// Leaving early. A game with an entry fee counts as a loss; a free game doesn't count at all.
   void leaveGame() {
-    p.games++;
-    save();
+    if ((lobby?.entry ?? 0) > 0) {
+      p.games++;
+      p.winStreak = 0;
+      save();
+    }
     go(Screen.home);
   }
 }

@@ -141,12 +141,14 @@ class TablesScreen extends StatelessWidget {
     );
   }
 
-  Widget _info(String k, String v, {bool coin = false, bool gold = false}) => Row(
+  Widget _info(String k, String v, {bool coin = false, bool gold = false}) => FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('$k ', style: body(12, color: KC.mute)),
           if (coin) ...[const CoinIcon(size: 15), const SizedBox(width: 3)],
           Text(v, style: numStyle(13, color: gold ? KC.gold2 : KC.ink)),
         ],
-      );
+      ));
 }
