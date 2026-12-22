@@ -1,0 +1,1560 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+import '../i18n.dart';
+import '../state/app_state.dart';
+import '../theme.dart';
+import '../widgets/premium.dart';
+
+AppState get A => AppState.I;
+
+/// Opens a sheet. On phones it slides up from the bottom; on wide screens it is a centred card.
+/// It rebuilds when the app state changes.
+Future<T?> showSheet<T>(
+  BuildContext context,
+  Widget Function(BuildContext) builder, {
+  bool dismissible = true,
+  bool closeButton = true,
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: dismissible,
+    barrierLabel: 'close',
+    barrierColor: const Color(0xB3050208),
+    transitionDuration: KMotion.d(320),
+    pageBuilder: (ctx, _, __) {
+      final size = MediaQuery.sizeOf(ctx);
+      final bottomSheet = size.width < 600 && size.height > 560;
+      final sheet = Material(
+        type: MaterialType.transparency,
+        child: ListenableBuilder(
+          listenable: A,
+          builder: (ctx, _) => SheetFrame(
+            bottom: bottomSheet,
+            onClose: closeButton ? () => Navigator.of(ctx).maybePop() : null,
+            child: builder(ctx),
+          ),
+        ),
+      );
+      if (bottomSheet) {
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: size.height * .92),
+            child: sheet,
+          ),
+        );
+      }
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520), child: sheet),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (ctx, anim, _, child) {
+      final c = CurvedAnimation(parent: anim, curve: KMotion.curve);
+      final bottomSheet = MediaQuery.sizeOf(ctx).width < 600 && MediaQuery.sizeOf(ctx).height > 560;
+      return FadeTransition(
+        opacity: c,
+        child: bottomSheet
+            ? SlideTransition(position: Tween(begin: const Offset(0, .25), end: Offset.zero).animate(c), child: child)
+            : ScaleTransition(scale: Tween<double>(begin: .94, end: 1).animate(c), child: child),
+      );
+    },
+  );
+}
+
+class SheetFrame extends StatelessWidget {
+  const SheetFrame({super.key, required this.child, this.onClose, this.bottom = false});
+  final Widget child;
+  final VoidCallback? onClose;
+  final bool bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = bottom
+        ? const BorderRadius.vertical(top: Radius.circular(KR.xl))
+        : BorderRadius.circular(KR.xl);
+    final safeBottom = bottom ? MediaQuery.paddingOf(context).bottom : 0.0;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: r,
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF2A1834), KC.surface, KC.bg2],
+          stops: [0, .35, 1],
+        ),
+        border: Border.all(color: KC.strokeStrong),
+        boxShadow: KShadow.lg,
+      ),
+      child: ClipRRect(
+        borderRadius: r,
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(KS.lg + 2, bottom ? 14 : KS.xxl, KS.lg + 2, KS.xl + safeBottom),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (bottom)
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(color: KC.dim, borderRadius: BorderRadius.circular(2)),
+                      ),
+                    ),
+                  child,
+                ],
+              ),
+            ),
+            if (onClose != null)
+              Positioned(
+                right: 10,
+                top: bottom ? 10 : 12,
+                child: PressScale(
+                  onTap: onClose,
+                  label: 'Close',
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.white.withValues(alpha: .08),
+                      border: Border.all(color: KC.stroke),
+                    ),
+                    child: AppIcon('close', size: 17, color: KC.mute),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Title block of a sheet: optional icon medallion, title, subtitle.
+class SheetHead extends StatelessWidget {
+  const SheetHead({super.key, this.icon, required this.title, this.sub});
+  final String? icon;
+  final String title;
+  final String? sub;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        if (icon != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Icon3D(icon!, size: KT.sz(58))),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 36),
+          child: Text(title, textAlign: TextAlign.center, style: Ty.h1),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, KS.lg),
+          child: sub != null
+              ? Text(sub!, textAlign: TextAlign.center, style: Ty.bodyS)
+              : Text('♠  ♥  ♣  ♦', textAlign: TextAlign.center, style: body(12, color: KC.gold.withValues(alpha: .7))),
+        ),
+      ],
+    );
+  }
+}
+
+class SectionTitle extends StatelessWidget {
+  const SectionTitle(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(0, 18, 0, 10),
+        child: Text(text, style: Ty.h3),
+      );
+}
+
+Widget gap(double h) => SizedBox(height: h);
+
+Text note(String s) => Text(s, textAlign: TextAlign.center, style: Ty.caption);
+
+BoxDecoration glassBox({double r = KR.md}) => BoxDecoration(
+      borderRadius: BorderRadius.circular(r),
+      color: Colors.white.withValues(alpha: .045),
+      border: Border.all(color: KC.stroke),
+    );
+
+/// A yes / no question in a small centred dialog. Returns true for yes.
+Future<bool?> showConfirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String? icon,
+  Widget? extra,
+  String? confirm,
+  String? cancel,
+  bool danger = false,
+}) {
+  return showGeneralDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'close',
+    barrierColor: const Color(0xB3050208),
+    transitionDuration: KMotion.d(240),
+    pageBuilder: (ctx, _, __) => SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SheetFrame(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SheetHead(icon: icon, title: title, sub: message),
+                    if (extra != null) ...[extra, gap(KS.lg)],
+                    KButton(
+                      label: confirm ?? 'OK',
+                      variant: danger ? KVariant.danger : KVariant.primary,
+                      onTap: () => Navigator.of(ctx).pop(true),
+                    ),
+                    gap(KS.sm),
+                    KButton(
+                      label: cancel ?? t('cancel'),
+                      variant: KVariant.ghost,
+                      onTap: () => Navigator.of(ctx).pop(false),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    transitionBuilder: (ctx, anim, _, child) => FadeTransition(
+      opacity: anim,
+      child: ScaleTransition(
+        scale: Tween<double>(begin: .9, end: 1).animate(CurvedAnimation(parent: anim, curve: KMotion.pop)),
+        child: child,
+      ),
+    ),
+  );
+}
+
+/// "5 min ago", "2 h ago", "3 d ago".
+String ago(int ms) {
+  final d = DateTime.now().millisecondsSinceEpoch - ms;
+  final m = d ~/ 60000;
+  if (m < 1) return t('justNow');
+  if (m < 60) return t('minAgo', {'n': m});
+  final h = m ~/ 60;
+  if (h < 24) return t('hrAgo', {'n': h});
+  return t('dayAgo', {'n': h ~/ 24});
+}
+
+// ---------------- rewarded ad helpers ----------------
+
+void watchFor(BuildContext context, String k, {VoidCallback? after}) {
+  switch (k) {
+    case 'broke':
+      A.showAd(
+        rewarded: true,
+        onDone: () {
+          A.addCoins(kBrokeCoins, burst: true);
+          A.toast(t('gotCoins', {'n': fmt(kBrokeCoins)}));
+          after?.call();
+        },
+      );
+    case 'free':
+      if (A.adCoinsLeft <= 0) return;
+      A.showAd(
+        rewarded: true,
+        onDone: () {
+          if (A.p.adCoinDay != todayKey()) {
+            A.p.adCoinDay = todayKey();
+            A.p.adCoins = 0;
+          }
+          A.p.adCoins++;
+          A.addCoins(kFreeCoins, burst: true);
+          A.toast(t('gotCoins', {'n': kFreeCoins}));
+        },
+      );
+    case 'daily2':
+      A.showAd(rewarded: true, onDone: () => A.claimDaily(2));
+    case 'chest':
+      A.showAd(
+        rewarded: true,
+        onDone: () {
+          after?.call();
+          A.openChest();
+        },
+      );
+  }
+}
+
+// ---------------- the sheets ----------------
+
+Future<void> openBroke(BuildContext context) {
+  return showSheet(
+    context,
+    (ctx) => Column(
+      children: [
+        SheetHead(icon: 'coin', title: t('broke'), sub: t('brokeSub', {'n': fmt(kBrokeCoins)})),
+        GoldText('+${fmt(kBrokeCoins)}', size: 38),
+        gap(14),
+        GoldButton(
+          label: t('watch'),
+          icon: const AppIcon('video', size: 21, color: KC.goldInk),
+          onTap: () => watchFor(context, 'broke', after: () => Navigator.of(ctx).maybePop()),
+        ),
+        gap(10),
+        OutlineGoldButton(
+          label: t('toShop'),
+          onTap: () {
+            Navigator.of(ctx).pop();
+            openShop(context);
+          },
+        ),
+        gap(10),
+        OutlineGoldButton(label: t('later'), onTap: () => Navigator.of(ctx).pop()),
+      ],
+    ),
+  );
+}
+
+Future<void> openDaily(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final st = A.dailyState;
+    return Column(
+      children: [
+        SheetHead(icon: 'gift', title: t('daily')),
+        LayoutBuilder(
+          builder: (context, box) {
+            final w = (box.maxWidth - 24) / 4;
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (var i = 0; i < 7; i++)
+                  _dayTile(
+                    i + 1,
+                    kDaily[i],
+                    i == 6 ? w * 2 + 8 : w,
+                    done: st.claimed ? i + 1 <= st.day : i + 1 < st.day,
+                    now: !st.claimed && i + 1 == st.day,
+                  ),
+              ],
+            );
+          },
+        ),
+        gap(18),
+        if (st.claimed)
+          Text(
+            t('claimed'),
+            textAlign: TextAlign.center,
+            style: body(15, color: KC.mute, weight: FontWeight.w500),
+          )
+        else ...[
+          GoldButton(label: '${t('claim')} +${fmt(kDaily[st.day - 1])}', onTap: () => A.claimDaily(1)),
+          gap(10),
+          OutlineGoldButton(
+            label: t('claimDbl'),
+            icon: const AppIcon('video', size: 20, color: KC.gold2),
+            onTap: () => watchFor(context, 'daily2'),
+          ),
+        ],
+      ],
+    );
+  });
+}
+
+Widget _dayTile(int d, int amt, double w, {required bool done, required bool now}) {
+  final tile = Container(
+    width: w,
+    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+    decoration: now
+        ? BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x66F5C451), Color(0x14F5C451)],
+            ),
+            border: Border.all(color: KC.gold, width: 2),
+            boxShadow: [BoxShadow(color: KC.gold.withValues(alpha: .4), blurRadius: 20)],
+          )
+        : glassBox(r: 16),
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Opacity(
+          opacity: done ? .5 : 1,
+          child: Column(
+            children: [
+              Text(
+                t('day', {'n': d}),
+                style: body(11, color: now ? KC.gold2 : KC.mute, weight: FontWeight.w700),
+              ),
+              Icon3D(d == 7 ? 'chest' : (d >= 5 ? 'gift' : 'coin'), size: d == 7 ? 52 : 38),
+              Text(fmt(amt), style: body(14, weight: FontWeight.w800)),
+            ],
+          ),
+        ),
+        if (done)
+          Positioned(
+            right: 2,
+            top: -4,
+            child: Container(
+              width: 18,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFF25B56D)),
+              child: const AppIcon('check', size: 12, color: Colors.white),
+            ),
+          ),
+      ],
+    ),
+  );
+  return now ? Bob(child: tile) : tile;
+}
+
+Future<void> openChestSheet(BuildContext context) {
+  return showSheet(context, (ctx) {
+    return _ChestBody(onOpened: () => Navigator.of(ctx).maybePop());
+  });
+}
+
+class _ChestBody extends StatefulWidget {
+  const _ChestBody({required this.onOpened});
+  final VoidCallback onOpened;
+
+  @override
+  State<_ChestBody> createState() => _ChestBodyState();
+}
+
+class _ChestBodyState extends State<_ChestBody> {
+  late final Timer _t = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+
+  @override
+  void dispose() {
+    _t.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cl = A.chestLeft;
+    return Column(
+      children: [
+        SheetHead(icon: 'chest', title: t('chest'), sub: t('chestSub')),
+        const GoldText('150 – 400', size: 38),
+        gap(14),
+        if (cl > 0) ...[
+          Text(hms(cl), style: display(18, color: KC.gold2)),
+          gap(10),
+          GoldButton(
+            label: t('openNow'),
+            icon: const AppIcon('video', size: 21, color: KC.goldInk),
+            onTap: () => watchFor(context, 'chest', after: widget.onOpened),
+          ),
+        ] else
+          GoldButton(
+            label: t('open'),
+            onTap: () {
+              widget.onOpened();
+              A.openChest();
+            },
+          ),
+      ],
+    );
+  }
+}
+
+Future<void> openMissions(BuildContext context) {
+  return showSheet(context, (ctx) {
+    return Column(
+      children: [
+        SheetHead(icon: 'mission', title: t('missions'), sub: t('missionsSub')),
+        for (final m in kMissions) _missionRow(m),
+      ],
+    );
+  });
+}
+
+Widget _missionRow(Mission m) {
+  final v = min(A.mVal(m.id), m.n);
+  final ok = v >= m.n;
+  final claimed = A.mClaimed.contains(m.id);
+  final can = ok && !claimed;
+  final btn = GreenButton(
+    grey: !can,
+    onTap: can ? () => A.claimMission(m.id) : null,
+    pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: claimed
+          ? [Text(t('done'))]
+          : [const Icon3D('coin', size: 18), const SizedBox(width: 4), Text('+${m.reward}')],
+    ),
+  );
+  return Container(
+    margin: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.all(12),
+    decoration: glassBox(),
+    child: Row(
+      children: [
+        Icon3D(m.icon, size: 42),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t(m.key, {'n': m.n}), style: body(14, weight: FontWeight.w700)),
+              gap(6),
+              ProgressBar(value: v / m.n, height: 8),
+              gap(2),
+              Text(
+                '$v/${m.n}',
+                style: body(12, color: KC.mute, weight: FontWeight.w500),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 10),
+        can ? Bob(child: btn) : btn,
+      ],
+    ),
+  );
+}
+
+Future<void> openShop(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final left = A.adCoinsLeft;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHead(icon: 'bag', title: t('shop')),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: const LinearGradient(colors: [Color(0x5925B56D), Color(0x4D000000)]),
+            border: Border.all(color: const Color(0xFF3FBF7F), width: 1.5),
+          ),
+          child: Row(
+            children: [
+              const Icon3D('video', size: 46),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(t('freeCoins'), style: body(15, weight: FontWeight.w800)),
+                    Text(
+                      '${t('freeCoinsSub', {'n': kFreeCoins})} · ${t('left', {'n': left})}',
+                      style: body(12, color: KC.mute, weight: FontWeight.w500),
+                    ),
+                  ],
+                ),
+              ),
+              GreenButton(onTap: left > 0 ? () => watchFor(context, 'free') : null, child: Text('+$kFreeCoins')),
+            ],
+          ),
+        ),
+        SectionTitle(t('packs')),
+        _grid2([for (var j = 0; j < kPacks.length; j++) _packTile(kPacks[j], j == 2)]),
+        SectionTitle(t('customize')),
+        Row(children: [
+          Expanded(child: OutlineGoldButton(label: t('cardDesigns'), icon: const AppIcon('cards', size: 18, color: KC.gold2), onTap: () { Navigator.of(ctx).pop(); A.openStore('cards'); })),
+          const SizedBox(width: 10),
+          Expanded(child: OutlineGoldButton(label: t('tableThemes'), icon: const AppIcon('table', size: 18, color: KC.gold2), onTap: () { Navigator.of(ctx).pop(); A.openStore('tables'); })),
+        ]),
+        gap(14),
+        note(t('payNote')),
+      ],
+    );
+  });
+}
+
+Widget _grid2(List<Widget> items) {
+  return LayoutBuilder(
+    builder: (context, box) {
+      final w = (box.maxWidth - 10) / 2;
+      return Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [for (final i in items) SizedBox(width: w, child: i)],
+      );
+    },
+  );
+}
+
+Widget _packTile((int, String, int) pk, bool best) {
+  final (coins, price, k) = pk;
+  return Container(
+    padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+    decoration: glassBox(),
+    clipBehavior: Clip.antiAlias,
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Column(
+          children: [
+            SizedBox(
+              width: 90,
+              height: 54,
+              child: Stack(
+                children: [
+                  for (var q = 0; q <= k; q++)
+                    Positioned(
+                      left: 25.0 + (q % 3 - 1) * 16 + (q > 2 ? 8 : 0),
+                      top: q > 2 ? 0 : 14.0 - (q % 2) * 6,
+                      child: const Icon3D('coin', size: 40),
+                    ),
+                ],
+              ),
+            ),
+            gap(6),
+            GoldText(fmt(coins), size: 19),
+            gap(6),
+            SizedBox(
+              width: double.infinity,
+              child: GreenButton(onTap: null, child: Text('$price · ${t('soon')}')),
+            ),
+          ],
+        ),
+        if (best)
+          Positioned(
+            top: -4,
+            right: -34,
+            child: Transform.rotate(
+              angle: 0.7,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 2),
+                color: const Color(0xFFD0103A),
+                child: Text(
+                  t('best2'),
+                  style: body(10, color: Colors.white, weight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+Future<void> openProfile(BuildContext context) {
+  return showSheet(context, (ctx) => const _ProfileBody());
+}
+
+class _ProfileBody extends StatefulWidget {
+  const _ProfileBody();
+
+  @override
+  State<_ProfileBody> createState() => _ProfileBodyState();
+}
+
+class _ProfileBodyState extends State<_ProfileBody> {
+  late final TextEditingController _name = TextEditingController(text: A.p.name);
+  late int _color = A.p.color;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = A.p;
+    final rate = p.games > 0 ? (p.wins / p.games * 100).round() : 0;
+    final hr = p.calls > 0 ? (p.hits / p.calls * 100).round() : 0;
+    Widget stat(String v, String l) => Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+      decoration: glassBox(r: 14),
+      child: Column(
+        children: [
+          Text(
+            v,
+            style: body(19, color: KC.gold2, weight: FontWeight.w900),
+          ),
+          Text(
+            l,
+            textAlign: TextAlign.center,
+            style: body(11, color: KC.mute, weight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: LevelAvatar(
+            name: _name.text.trim().isEmpty ? t('you') : _name.text.trim(),
+            color: Color(_color),
+            level: A.level,
+            size: 84,
+          ),
+        ),
+        gap(18),
+        GoldText(t('level', {'n': A.level}), size: 24),
+        gap(8),
+        Center(child: ProgressBar(value: A.levelProgress, width: 180, blue: true)),
+        gap(12),
+        Text(t('name'), style: body(13, color: KC.mute)),
+        gap(6),
+        TextField(
+          controller: _name,
+          maxLength: 14,
+          onChanged: (_) => setState(() {}),
+          style: body(16),
+          decoration: InputDecoration(
+            counterText: '',
+            hintText: t('you'),
+            hintStyle: body(16, color: KC.mute.withValues(alpha: .5)),
+            filled: true,
+            fillColor: const Color(0x73000000),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0x47F5C451), width: 1.5),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: KC.gold, width: 2),
+            ),
+          ),
+        ),
+        gap(12),
+        Text(t('color'), style: body(13, color: KC.mute)),
+        gap(8),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final c in kAvatarColors)
+              GestureDetector(
+                onTap: () => setState(() => _color = c),
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      center: const Alignment(-.35, -.45),
+                      colors: [Color.lerp(Color(c), Colors.white, .6)!, Color(c)],
+                    ),
+                    border: c == _color ? Border.all(color: Colors.white, width: 3) : null,
+                    boxShadow: [
+                      if (c == _color) const BoxShadow(color: KC.gold, spreadRadius: 4),
+                      const BoxShadow(color: Color(0x88000000), blurRadius: 8, offset: Offset(0, 3)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        gap(14),
+        GridView.count(
+          crossAxisCount: 3,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 1.6,
+          children: [
+            stat('${p.games}', t('games')),
+            stat('${p.wins}', t('winsS')),
+            stat('$rate%', t('rate')),
+            stat('$hr%', t('hitRate')),
+            stat('${p.best}', t('best')),
+            stat(fmt(p.coins), 'Coins'),
+          ],
+        ),
+        gap(16),
+        GoldButton(
+          label: t('save'),
+          onTap: () {
+            final n = _name.text.trim();
+            p.name = n.length > 14 ? n.substring(0, 14) : n;
+            p.color = _color;
+            A.save();
+            A.refresh();
+            Navigator.of(context).maybePop();
+          },
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> openSettings(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final p = A.p;
+    Widget row(String icon, String label, Widget trailing, {VoidCallback? onTap}) => InkWell(
+      onTap: onTap == null
+          ? null
+          : () {
+              A.sfx('tap');
+              onTap();
+            },
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: KC.stroke)),
+        ),
+        child: Row(
+          children: [
+            Icon3D(icon, size: 36),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(label, style: body(15, weight: FontWeight.w600)),
+            ),
+            trailing,
+          ],
+        ),
+      ),
+    );
+    Widget sw(bool on) => AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      width: 54,
+      height: 32,
+      padding: const EdgeInsets.all(3),
+      alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(99),
+        color: on ? KC.success : const Color(0x80000000),
+        border: Border.all(color: const Color(0x47F5C451)),
+      ),
+      child: Container(
+        width: 26,
+        height: 26,
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(colors: [Colors.white, Color(0xFFCFD6DF)]),
+        ),
+      ),
+    );
+    final lang = kLangs.firstWhere((l) => l[0] == (p.lang.isEmpty ? 'en' : p.lang), orElse: () => kLangs.first);
+    final chev = AppIcon('next', size: 18, color: KC.gold2);
+    return Column(
+      children: [
+        SheetHead(icon: 'gear', title: t('settings')),
+        gap(4),
+        row(
+          'speaker',
+          t('sound'),
+          sw(p.sound),
+          onTap: () {
+            p.sound = !p.sound;
+            A.save();
+            A.refresh();
+          },
+        ),
+        row(
+          'vibrate',
+          t('vib'),
+          sw(p.vib),
+          onTap: () {
+            p.vib = !p.vib;
+            A.save();
+            A.refresh();
+            A.vibrate(30);
+          },
+        ),
+        row(
+          'bolt',
+          t('speed'),
+          SizedBox(
+            width: 160,
+            child: Seg(
+              labels: [t('normal'), t('fast')],
+              selected: p.speed == 'fast' ? 1 : 0,
+              onChanged: (i) {
+                p.speed = i == 1 ? 'fast' : 'normal';
+                A.save();
+                A.refresh();
+              },
+            ),
+          ),
+        ),
+        row(
+          'lang',
+          t('language'),
+          Row(
+            children: [
+              Text(
+                lang[1],
+                style: body(15, color: KC.gold2, weight: FontWeight.w700),
+              ),
+              chev,
+            ],
+          ),
+          onTap: () {
+            Navigator.of(ctx).pop();
+            A.openLangPicker();
+          },
+        ),
+        row(
+          'sparkle',
+          t('reduceMotion'),
+          sw(p.reduceMotion),
+          onTap: () {
+            p.reduceMotion = !p.reduceMotion;
+            A.save();
+            A.refresh();
+          },
+        ),
+        row('rules', t('rules'), chev, onTap: () => openRules(context)),
+        row(
+          'noads',
+          t('removeAds'),
+          Row(
+            children: [
+              Text(
+                '₹99 · ${t('soon')}',
+                style: body(15, color: KC.gold2, weight: FontWeight.w700),
+              ),
+              chev,
+            ],
+          ),
+        ),
+      ],
+    );
+  });
+}
+
+Future<void> openRules(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final rules = tl('r');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHead(icon: 'mission', title: t('rules')),
+        for (var i = 0; i < rules.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 22,
+                  child: Text(
+                    '${i + 1}.',
+                    style: body(15, color: KC.gold, weight: FontWeight.w800),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    rules[i],
+                    style: body(15, color: KC.mute, weight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        gap(6),
+        GoldButton(label: 'OK', onTap: () => Navigator.of(ctx).pop()),
+      ],
+    );
+  });
+}
+
+Future<void> openBoard(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final list = [
+      for (final b in kBoard)
+        (b.$1, b.$2, kPool.firstWhere((x) => x.$1 == b.$1, orElse: () => (b.$1, 0xFFCCCCCC)).$2, false),
+      (A.meName, A.p.coins, A.p.color, true),
+    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    return Column(
+      children: [
+        SheetHead(icon: 'trophy', title: t('board'), sub: t('week')),
+        for (var i = 0; i < list.length; i++)
+          ResultRow(
+            place: i,
+            name: list[i].$1,
+            color: Color(list[i].$3),
+            me: list[i].$4,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon3D('coin', size: 20),
+                const SizedBox(width: 4),
+                Text(
+                  fmt(list[i].$2),
+                  style: body(17, color: KC.gold2, weight: FontWeight.w800),
+                ),
+              ],
+            ),
+          ),
+        gap(6),
+        note(t('sample')),
+      ],
+    );
+  });
+}
+
+/// A row in a ranking list (round results, final results, leaderboard).
+class ResultRow extends StatelessWidget {
+  const ResultRow({
+    super.key,
+    required this.place,
+    required this.name,
+    required this.color,
+    required this.me,
+    this.sub,
+    this.gain,
+    required this.trailing,
+  });
+  final int place;
+  final String name;
+  final Color color;
+  final bool me;
+  final String? sub;
+  final Widget? gain;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    const placeColors = [Color(0xFFFFD970), Color(0xFFDFE6EE), Color(0xFFE0A26A)];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        gradient: me ? const LinearGradient(colors: [Color(0x38F5C451), Color(0x0DF5C451)]) : null,
+        color: me ? null : const Color(0x59000000),
+        border: Border.all(color: me ? KC.gold : const Color(0x24F5C451), width: me ? 1.5 : 1),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 24,
+            child: Text(
+              '${place + 1}',
+              textAlign: TextAlign.center,
+              style: body(15, color: place < 3 ? placeColors[place] : KC.mute, weight: FontWeight.w900),
+            ),
+          ),
+          const SizedBox(width: 8),
+          PlayerAvatar(name: name, color: color, size: 34),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  overflow: TextOverflow.ellipsis,
+                  style: body(15, weight: FontWeight.w700),
+                ),
+                if (sub != null)
+                  Text(
+                    sub!,
+                    style: body(12, color: KC.mute, weight: FontWeight.w500),
+                  ),
+              ],
+            ),
+          ),
+          if (gain != null) Padding(padding: const EdgeInsets.only(right: 10), child: gain),
+          trailing,
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------- lucky spin ----------------
+
+Future<void> openSpin(BuildContext context) {
+  return showGeneralDialog(
+    context: context,
+    barrierDismissible: false,
+    barrierLabel: 'spin',
+    barrierColor: const Color(0xBD080104),
+    transitionDuration: const Duration(milliseconds: 380),
+    pageBuilder: (ctx, _, __) => SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: const Material(type: MaterialType.transparency, child: _SpinSheet()),
+          ),
+        ),
+      ),
+    ),
+    transitionBuilder: (ctx, anim, _, child) => FadeTransition(
+      opacity: anim,
+      child: ScaleTransition(
+        scale: Tween<double>(begin: .85, end: 1).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutBack)),
+        child: child,
+      ),
+    ),
+  );
+}
+
+class _SpinSheet extends StatefulWidget {
+  const _SpinSheet();
+
+  @override
+  State<_SpinSheet> createState() => _SpinSheetState();
+}
+
+class _SpinSheetState extends State<_SpinSheet> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 4600));
+  double _from = 0, _to = 0;
+  bool _spinning = false;
+  int _won = 0;
+  Timer? _ticks;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    _ticks?.cancel();
+    super.dispose();
+  }
+
+  void _spin() {
+    if (_spinning) return;
+    final idx = A.pickSpin();
+    final cur = _to % 360;
+    _from = cur;
+    _to = cur + 360 * 6 + (((-(idx * 45) - cur) % 360) + 360) % 360;
+    setState(() {
+      _spinning = true;
+      _won = 0;
+    });
+    A.sfx('tap');
+    var k = 0;
+    _ticks = Timer.periodic(const Duration(milliseconds: 180), (tm) {
+      if (++k > 22) {
+        tm.cancel();
+      } else {
+        A.sfx('tick');
+      }
+    });
+    _c.forward(from: 0).then((_) {
+      if (!mounted) return;
+      setState(() {
+        _spinning = false;
+        _won = kSeg[idx];
+      });
+      A.track('spins');
+      A.addCoins(kSeg[idx], burst: true);
+      A.sfx('win');
+      if (kSeg[idx] >= 500) A.confetti();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: A,
+      builder: (context, _) {
+        final left = A.adSpinsLeft;
+        return SheetFrame(
+          onClose: _spinning ? null : () => Navigator.of(context).maybePop(),
+          child: Column(
+            children: [
+              SheetHead(title: t('spin')),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final size = min(290.0, box.maxWidth * .8);
+                  return SizedBox(
+                    width: size,
+                    height: size + 14,
+                    child: Stack(
+                      alignment: Alignment.topCenter,
+                      children: [
+                        Positioned(
+                          top: 14,
+                          child: AnimatedBuilder(
+                            animation: _c,
+                            builder: (context, _) {
+                              final v = Curves.easeOutQuart.transform(_c.value);
+                              final deg = _from + (_to - _from) * v;
+                              return CustomPaint(size: Size.square(size), painter: WheelPainter(deg));
+                            },
+                          ),
+                        ),
+                        Positioned(top: 14 + size / 2 - 19, child: const Icon3D('crown', size: 38)),
+                        const Positioned(
+                          top: 0,
+                          child: CustomPaint(size: Size(34, 44), painter: _PointerPainter()),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              gap(14),
+              if (_won > 0) ...[
+                GoldText(t('gotCoins', {'n': fmt(_won)}), size: 24),
+                gap(14),
+              ],
+              if (A.spinFree)
+                GoldButton(
+                  label: t('spinFree'),
+                  onTap: _spinning
+                      ? null
+                      : () {
+                          A.p.spinDay = todayKey();
+                          A.save();
+                          _spin();
+                        },
+                )
+              else if (left > 0) ...[
+                GoldButton(
+                  label: t('spinAd'),
+                  icon: const AppIcon('video', size: 21, color: KC.goldInk),
+                  onTap: _spinning
+                      ? null
+                      : () => A.showAd(
+                          rewarded: true,
+                          onDone: () {
+                            if (A.p.adSpinDay != todayKey()) {
+                              A.p.adSpinDay = todayKey();
+                              A.p.adSpins = 0;
+                            }
+                            A.p.adSpins++;
+                            A.save();
+                            _spin();
+                          },
+                        ),
+                ),
+                gap(8),
+                note(t('left', {'n': left})),
+              ] else
+                Text(
+                  t('spinOut'),
+                  textAlign: TextAlign.center,
+                  style: body(15, color: KC.mute, weight: FontWeight.w500),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class WheelPainter extends CustomPainter {
+  WheelPainter(this.deg);
+  final double deg;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.width / 2;
+    final c = Offset(r, r);
+    final k = r / 100;
+    canvas.drawCircle(c, r, Paint()..color = const Color(0xFF6B3D05));
+    canvas.drawCircle(
+      c,
+      97 * k,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFF6D2), Color(0xFFF9CF5E), Color(0xFFD98F1F), Color(0xFF8A5208)],
+        ).createShader(Rect.fromCircle(center: c, radius: 97 * k)),
+    );
+    canvas.drawCircle(c, 91 * k, Paint()..color = const Color(0xFF3A1405));
+    canvas.save();
+    canvas.translate(r, r);
+    canvas.rotate(deg * pi / 180);
+    for (var i = 0; i < 8; i++) {
+      final a1 = (i * 45 - 22.5 - 90) * pi / 180;
+      final path = Path()
+        ..moveTo(0, 0)
+        ..arcTo(Rect.fromCircle(center: Offset.zero, radius: 90 * k), a1, pi / 4, false)
+        ..close();
+      canvas.drawPath(path, Paint()..color = Color(kSegColors[i % 4]));
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 * k
+          ..color = const Color(0xFF7A4709),
+      );
+      canvas.save();
+      canvas.rotate(i * 45 * pi / 180);
+      final light = i % 4 == 0 || i % 4 == 2;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: fmt(kSeg[i]),
+          style: body(
+            kSeg[i] >= 1000 ? 15 * k : 17 * k,
+            color: light ? const Color(0xFFFFF4DC) : const Color(0xFF3A1405),
+            weight: FontWeight.w900,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(-tp.width / 2, -58 * k - tp.height / 2));
+      // small coin
+      final cc = Offset(0, -38 * k);
+      canvas.drawCircle(cc, 7 * k, Paint()..color = const Color(0xFF8A5208));
+      canvas.drawCircle(cc, 6 * k, Paint()..color = const Color(0xFFF9CF5E));
+      canvas.restore();
+    }
+    canvas.restore();
+    for (var i = 0; i < 16; i++) {
+      final a = i * 22.5 * pi / 180;
+      final p = c + Offset(sin(a) * 96 * k, -cos(a) * 96 * k);
+      canvas.drawCircle(p, 3 * k, Paint()..color = i.isOdd ? const Color(0xFFFFFBE6) : const Color(0xFFFFD970));
+    }
+    canvas.drawCircle(
+      c,
+      19 * k,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFF6D2), Color(0xFFD98F1F)],
+        ).createShader(Rect.fromCircle(center: c, radius: 19 * k)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(WheelPainter old) => old.deg != deg;
+}
+
+class _PointerPainter extends CustomPainter {
+  const _PointerPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(17, 44)
+      ..lineTo(2, 12)
+      ..arcToPoint(const Offset(32, 12), radius: const Radius.circular(15))
+      ..close();
+    canvas.drawShadow(path, Colors.black, 4, false);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFF9AAA), Color(0xFFE3264B), Color(0xFF7D0920)],
+        ).createShader(const Rect.fromLTWH(0, 0, 34, 44)),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = const Color(0xFFFFF3C4),
+    );
+    canvas.drawCircle(const Offset(17, 14), 5, Paint()..color = const Color(0xFFF9CF5E));
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ---------------- notifications & messages ----------------
+
+Future<void> openInbox(BuildContext context, {bool messages = false}) {
+  var tab = messages ? 1 : 0;
+  if (tab == 0) {
+    Future.delayed(const Duration(milliseconds: 900), A.markInboxRead);
+  } else {
+    Future.delayed(const Duration(milliseconds: 900), A.markMessagesRead);
+  }
+  return showSheet(context, (ctx) {
+    return StatefulBuilder(builder: (ctx, setS) {
+      final list = tab == 0 ? A.p.inbox : A.p.messages;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHead(title: tab == 0 ? t('notifications') : t('messages')),
+          Seg(
+            labels: [
+              '${t('notifications')}${A.unreadInbox > 0 ? ' (${KBadge.label(A.unreadInbox)})' : ''}',
+              '${t('messages')}${A.unreadMessages > 0 ? ' (${KBadge.label(A.unreadMessages)})' : ''}',
+            ],
+            selected: tab,
+            onChanged: (i) {
+              setS(() => tab = i);
+              Future.delayed(const Duration(milliseconds: 900), i == 0 ? A.markInboxRead : A.markMessagesRead);
+            },
+          ),
+          gap(KS.md),
+          if (list.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 30),
+              child: Column(children: [
+                Icon3D(tab == 0 ? 'bell' : 'chat', size: 52),
+                gap(10),
+                Text(t('allCaught'), style: Ty.bodyS),
+              ]),
+            )
+          else
+            for (final n in list.take(30)) tab == 0 ? _inboxRow(n) : _messageRow(context, n),
+          if (tab == 0 && list.isNotEmpty) ...[
+            gap(KS.sm),
+            KButton(label: t('clearAll'), variant: KVariant.ghost, onTap: A.clearInbox, size: 'sm'),
+          ],
+        ],
+      );
+    });
+  });
+}
+
+String _txt(Map<String, dynamic> n, String k) {
+  final v = '${n[k] ?? ''}';
+  final args = (n['args'] as Map?)?.cast<String, Object?>() ?? const {};
+  final s = t(v, args);
+  return s;
+}
+
+Widget _inboxRow(Map<String, dynamic> n) {
+  final unread = n['read'] != true;
+  return Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.all(12),
+    decoration: glassBox().copyWith(
+      color: unread ? KC.gold.withValues(alpha: .07) : null,
+      border: Border.all(color: unread ? KC.strokeStrong : KC.stroke),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon3D('${n['type'] ?? 'bell'}', size: 38),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Expanded(child: Text(_txt(n, 'title'), style: body(14, weight: FontWeight.w700))),
+                Text(ago((n['t'] as num?)?.toInt() ?? 0), style: Ty.caption),
+              ]),
+              const SizedBox(height: 2),
+              Text(_txt(n, 'body'), style: Ty.bodyS),
+            ],
+          ),
+        ),
+        if (unread) const Padding(padding: EdgeInsets.only(left: 8, top: 4), child: KBadge(color: KC.gold)),
+      ],
+    ),
+  );
+}
+
+Widget _messageRow(BuildContext context, Map<String, dynamic> n) {
+  final unread = n['read'] != true;
+  final from = '${n['from']}';
+  return Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.all(12),
+    decoration: glassBox(),
+    child: Row(
+      children: [
+        PlayerAvatar(name: from, color: Color((n['color'] as num?)?.toInt() ?? 0xFFCCCCCC), size: 40),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Expanded(child: Text(from, style: body(14, weight: FontWeight.w700))),
+                Text(ago((n['t'] as num?)?.toInt() ?? 0), style: Ty.caption),
+              ]),
+              Text(t('${n['text']}'), maxLines: 2, overflow: TextOverflow.ellipsis, style: body(13, color: unread ? KC.ink : KC.mute)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        GreenButton(
+          pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          onTap: () {
+            Navigator.of(context).maybePop();
+            A.go(Screen.friends);
+          },
+          child: Text(t('playBtn')),
+        ),
+      ],
+    ),
+  );
+}
+
+// ---------------- recent games ----------------
+
+Future<void> openHistory(BuildContext context) {
+  return showSheet(context, (ctx) {
+    final h = A.p.history;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHead(icon: 'history', title: t('recent')),
+        if (h.isEmpty) Text(t('noGames'), textAlign: TextAlign.center, style: Ty.bodyS),
+        for (final g in h) HistoryRow(g),
+      ],
+    );
+  });
+}
+
+/// One finished game: mode, players, place, score, coins won.
+class HistoryRow extends StatelessWidget {
+  const HistoryRow(this.g, {super.key});
+  final Map<String, dynamic> g;
+
+  @override
+  Widget build(BuildContext context) {
+    final rank = (g['rank'] as num?)?.toInt() ?? 0;
+    final won = (g['won'] as num?)?.toInt() ?? 0;
+    final kind = '${g['kind']}';
+    const medal = [Color(0xFFFFD970), Color(0xFFDFE6EE), Color(0xFFE0A26A)];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: rank >= 1 && rank <= 3 ? medal[rank - 1].withValues(alpha: .18) : Colors.white10,
+              border: Border.all(color: rank >= 1 && rank <= 3 ? medal[rank - 1] : KC.stroke),
+            ),
+            child: Text('#$rank', style: numStyle(12.5, color: rank >= 1 && rank <= 3 ? medal[rank - 1] : KC.mute)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${t(kind == 'cpu' ? 'cpu' : kind)} · ${t('${g['mode']}')}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: body(13.5, weight: FontWeight.w600)),
+                Text('${t('players')}: ${g['n']} · ${t('scoreN', {'n': g['score']})} · ${ago((g['t'] as num?)?.toInt() ?? 0)}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: Ty.caption),
+              ],
+            ),
+          ),
+          if (won > 0) ...[
+            const CoinIcon(size: 16),
+            const SizedBox(width: 4),
+            Text('+${fmt(won)}', style: numStyle(13.5, color: KC.success)),
+          ] else
+            Text(rank == 1 ? t('winsS') : '—', style: body(13, color: KC.dim)),
+        ],
+      ),
+    );
+  }
+}
